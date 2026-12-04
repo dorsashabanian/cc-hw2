@@ -1,0 +1,46 @@
+name: Deploy old tag to Pages
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Git tag to deploy
+        required: true
+        type: string
+
+concurrency:
+  group: pages            # same group as the ci.yml pages job: runs queue, never overlap
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+      - name: Verify it is really a tag
+        run: |
+          git fetch --force --tags origin "refs/tags/${TAG}:refs/tags/${TAG}"
+          git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null
+      - name: Put the tag name in the page
+        run: |
+          python3 - <<'PY'
+          import html, os, pathlib
+          p = pathlib.Path("part2/site/index.html")
+          p.write_text(p.read_text(encoding="utf-8").replace("__VERSION__", html.escape(os.environ["TAG"])), encoding="utf-8")
+          PY
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: part2/site
+      - id: deployment
+        uses: actions/deploy-pages@v4

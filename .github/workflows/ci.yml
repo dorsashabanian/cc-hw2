@@ -1,0 +1,121 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+    tags-ignore: ['**']      # pushing our own version tag never re-runs CI (safe with a PAT too)
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: part2/Dockerfile
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install ruff
+      - run: ruff check part2/app
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          cd part2
+          python -m pip install -r requirements-dev.txt
+          pytest
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: part2
+          push: false
+
+  push:
+    needs: [lint, test, build]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compute version and image name
+        run: |
+          # Version depends only on the commit, so re-runs give the same name.
+          VERSION="v$(TZ=UTC git show -s --format=%cd --date=format-local:%Y.%m.%d-%H%M%S "$GITHUB_SHA")-${GITHUB_SHA::7}"
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+          # registry paths must be lowercase
+          echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/lab-queue" >> "$GITHUB_ENV"
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6   # rebuilt here: simpler than passing an artifact
+        with:
+          context: part2
+          push: true
+          tags: |
+            ${{ env.IMAGE }}:${{ env.VERSION }}
+            ${{ env.IMAGE }}:latest
+
+  pages:
+    needs: [lint, test]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compute version and put it in the page
+        run: |
+          VERSION="v$(TZ=UTC git show -s --format=%cd --date=format-local:%Y.%m.%d-%H%M%S "$GITHUB_SHA")-${GITHUB_SHA::7}"
+          sed -i "s|__VERSION__|${VERSION}|" part2/site/index.html
+          grep -q "${VERSION}" part2/site/index.html
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: part2/site
+      - id: deployment
+        uses: actions/deploy-pages@v4
+
+  tag:
+    needs: [push, pages]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create annotated tag (idempotent)
+        run: |
+          VERSION="v$(TZ=UTC git show -s --format=%cd --date=format-local:%Y.%m.%d-%H%M%S "$GITHUB_SHA")-${GITHUB_SHA::7}"
+          if git ls-remote --exit-code --tags origin "refs/tags/${VERSION}" >/dev/null; then
+            echo "Tag ${VERSION} already exists, skipping"; exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "${VERSION}" -m "Release ${VERSION} (commit ${GITHUB_SHA})" "${GITHUB_SHA}"
+          git push origin "refs/tags/${VERSION}"
