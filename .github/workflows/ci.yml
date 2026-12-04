@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+env:
+  # Docker build records are uploaded as extra artifacts and confuse deploy-pages
+  DOCKER_BUILD_RECORD_UPLOAD: "false"
+  DOCKER_BUILD_SUMMARY: "false"
+
 jobs:
   lint:
     runs-on: ubuntu-latest
